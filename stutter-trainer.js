@@ -27,6 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentText = '';
     let userScore = 0;
     let sessionScore = 0;
+    let audioContext = null; // AudioContext را به صورت گلوبال تعریف می‌کنیم
 
     const STORAGE_KEY_TEXTS = 'stutterPracticeTexts';
     const STORAGE_KEY_SCORE = 'stutterTrainerScore';
@@ -55,10 +56,20 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     // --- توابع مترونوم ---
+    const initAudioContext = () => {
+        if (!audioContext) {
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        // در iOS، AudioContext باید با یک تعامل کاربر فعال (resume) شود
+        if (audioContext.state === 'suspended') {
+            audioContext.resume();
+        }
+    };
+
     const startMetronome = (bpm) => {
         stopMetronome();
         const interval = 60000 / bpm;
-        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        
         const playClick = () => {
             const oscillator = audioContext.createOscillator();
             const gainNode = audioContext.createGain();
@@ -73,9 +84,11 @@ document.addEventListener('DOMContentLoaded', () => {
         };
         metronomeInterval = setInterval(() => { playClick(); animateBeat(); }, interval);
     };
+
     const stopMetronome = () => {
         if (metronomeInterval) { clearInterval(metronomeInterval); metronomeInterval = null; }
     };
+
     const animateBeat = () => {
         let radius = 10, maxRadius = 60, growing = true;
         const draw = () => {
@@ -106,24 +119,40 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             transcriptionDiv.innerHTML = `<strong>شما می‌گویید:</strong> ${finalTranscript}<span style="color: #555;">${interimTranscript}</span>`;
         };
-        recognition.onerror = (event) => { console.error('Speech recognition error:', event.error); transcriptionDiv.textContent = `خطا: ${event.error}`; };
-        recognition.onend = () => { isRecognizing = false; };
+        recognition.onerror = (event) => {
+            console.error('Speech recognition error:', event.error);
+            let errorMessage = `خطا: ${event.error}`;
+            if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                // --- پیام خطای واضح برای iOS ---
+                errorMessage = `دسترسی به میکروفون مسدود شده است. لطفاً مراحل زیر را انجام دهید:
+                1. به اپلیکیشن Settings بروید.
+                2. وارد بخش Safari شوید.
+                3. به پایین اسکرول کرده و روی Microphone ضربه بزنید.
+                4. مطمئن شوید آدرس سایت شما در حالت Allow قرار دارد.
+                سپس برنامه را دوباره باز کنید.`;
+            }
+            transcriptionDiv.textContent = errorMessage;
+            isRecognizing = false; // ریست کردن حالت
+            startPracticeBtn.disabled = false;
+            stopPracticeBtn.disabled = true;
+        };
+        recognition.onend = () => {
+            isRecognizing = false;
+        };
         return recognition;
     };
     
     // --- توابع مدیریت متن ---
     const loadTexts = () => {
         const stored = localStorage.getItem(STORAGE_KEY_TEXTS);
-        // اگر چیزی ذخیره نشده بود، از متن‌های پیش‌فرض استفاده کن
         return stored ? JSON.parse(stored) : defaultTexts;
     };
     const populateTextSelect = () => {
         const texts = loadTexts();
         textSelect.innerHTML = '';
-        texts.forEach((textObject) => { // --- اصلاح ۱: نام متغیر را به textObject تغییر دادیم
+        texts.forEach((textObject) => {
             const option = document.createElement('option');
-            option.value = textObject.id; // بهتر است از id به عنوان مقدار استفاده کنیم
-            // --- اصلاح ۲: به جای کل شیء، فقط بخش text را نمایش می‌دهیم
+            option.value = textObject.id;
             const textContent = textObject.text;
             option.textContent = textContent.length > 50 ? textContent.substring(0, 50) + '...' : textContent;
             textSelect.appendChild(option);
@@ -131,17 +160,20 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     // --- رویدادها ---
-    startSetupBtn.addEventListener('click', () => showScreen('setup-screen'));
+    startSetupBtn.addEventListener('click', () => {
+        initAudioContext(); // اولین تعامل کاربر
+        showScreen('setup-screen');
+    });
 
     bpmSlider.addEventListener('input', (e) => { bpmDisplay.textContent = e.target.value; });
 
     beginTrainingBtn.addEventListener('click', () => {
         const texts = loadTexts();
-        const selectedTextId = textSelect.value; // مقدار برابر با id است
-        const selectedTextObject = texts.find(t => t.id == selectedTextId); // شیء را بر اساس id پیدا کن
+        const selectedTextId = textSelect.value;
+        const selectedTextObject = texts.find(t => t.id == selectedTextId);
         
         if (selectedTextObject) {
-            currentText = selectedTextObject.text; // --- اصلاح ۳: متن را از شیء استخراج کن
+            currentText = selectedTextObject.text;
             textToReadP.textContent = currentText;
             showScreen('training-screen');
         } else {
@@ -151,8 +183,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     startPracticeBtn.addEventListener('click', () => {
         if (!recognition) { recognition = setupSpeechRecognition(); if (!recognition) return; }
+        
+        initAudioContext(); // اطمینان از فعال بودن AudioContext
         const bpm = parseInt(bpmSlider.value);
         startMetronome(bpm);
+        
         recognition.start();
         isRecognizing = true;
         finalTranscript = '';
@@ -190,15 +225,3 @@ document.addEventListener('DOMContentLoaded', () => {
     displayScore();
     populateTextSelect();
 });
-// ثبت Service Worker
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js')
-      .then(registration => {
-        console.log('ServiceWorker registration successful with scope: ', registration.scope);
-      })
-      .catch(err => {
-        console.log('ServiceWorker registration failed: ', err);
-      });
-  });
-}
